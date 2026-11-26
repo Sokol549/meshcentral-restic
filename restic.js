@@ -1,11 +1,11 @@
 'use strict';
 const {build,validate}=require('./builder');
 const vk=require('./vk-prefix');
-const fs=require('fs'), path=require('path'), crypto=require('crypto');
+const fs=require('fs'), path=require('path'), crypto=require('crypto'), http=require('http'), https=require('https');
 const vault=require('./vault').createVault();
 module.exports=function(parent){
  const obj={}; const jobs=new WeakMap();
- const settingsFields=['S3Endpoint','S3Region','S3Bucket','S3Prefix','S3AccessKeyId','S3SecretAccessKey','SourcePath','UploadLimitKbps','MinFreeHddGb','RetentionFullCount','RetentionIncrementalCount','VaultClientId','VaultClientSecret','MailEnabled','MailServer','MailPort','MailUseSsl','MailUsername','MailPassword','MailFrom','MailTo'];
+ const settingsFields=['S3Endpoint','S3Region','S3Bucket','S3Prefix','S3AccessKeyId','S3SecretAccessKey','SourcePath','UploadLimitKbps','MinFreeHddGb','RetentionFullCount','RetentionIncrementalCount','VaultClientId','VaultClientSecret','MailEnabled','MailServer','MailPort','MailUseSsl','MailUsername','MailPassword','MailFrom','MailTo','ControlUrl','ControlEnrollKey'];
  const verified=new WeakMap(),pending=new WeakSet();
  obj.exports=['onWebUIStartupEnd','onDeviceRefreshEnd','onPackageChunk','onSettings','onVault'];
  obj.serveraction=function(cmd,client){
@@ -64,12 +64,45 @@ module.exports=function(parent){
     const item=jobs.get(client); if(!item || Date.now()>item.expires){jobs.delete(client); throw Error('Время получения пакета истекло.');}
     const part=item.data.subarray(item.offset,item.offset+196608); item.offset+=part.length; const done=item.offset===item.data.length;
     reply({data:part.toString('base64'),offset:item.offset,total:item.data.length,done:done}); if(done) jobs.delete(client);
+   } else if(cmd.pluginaction==='fetchAgentInstaller'){
+    if(jobs.has(client))throw Error('Операция уже выполняется.');
+    const id=typeof cmd.id==='string'?cmd.id.trim():'';
+    if(!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)||id.endsWith('.'))throw Error('Некорректный идентификатор точки.');
+    const rawUrl=typeof cmd.controlUrl==='string'&&cmd.controlUrl.trim()?cmd.controlUrl.trim():'https://restic.sv549.ru';
+    const parsed=new URL(rawUrl);
+    if(parsed.protocol!=='https:'&&parsed.protocol!=='http:')throw Error('Некорректный адрес сервера управления.');
+    const enrollKey=typeof cmd.enrollKey==='string'?cmd.enrollKey.trim():'';
+    if(!enrollKey)throw Error('Укажите ключ интеграции (ControlEnrollKey).');
+    const targetUrl=new URL('/api/agents/'+encodeURIComponent(id)+'/installer',parsed);
+    const transport=targetUrl.protocol==='https:'?https:http;
+    pending.add(client);
+    const req=transport.request(targetUrl,{method:'POST',headers:{'X-Enroll-Key':enrollKey}},res=>{
+     const chunks=[];
+     res.on('data',c=>chunks.push(c));
+     res.on('end',()=>{
+      pending.delete(client);
+      const body=Buffer.concat(chunks);
+      if(res.statusCode!==200){
+       let msg='HTTP '+res.statusCode;
+       try{const j=JSON.parse(body.toString('utf8'));if(j&&j.error)msg=j.error;}catch(e){}
+       reply({error:'Сервер управления: '+msg});return;
+      }
+      const item={data:body,offset:0,expires:Date.now()+300000};
+      jobs.set(client,item);
+      const timer=setTimeout(()=>{if(jobs.get(client)===item)jobs.delete(client);},300000);
+      if(timer.unref)timer.unref();
+      reply({ready:true,size:body.length});
+     });
+    });
+    req.on('error',e=>{pending.delete(client);reply({error:'Ошибка связи с сервером управления: '+e.message});});
+    req.setTimeout(30000,()=>{req.destroy(new Error('Таймаут запроса к серверу управления'));});
+    req.end();
    } else if(cmd.pluginaction==='cancel'){jobs.delete(client);}
   }catch(e){if(cmd.pluginaction==='loadSettings'||cmd.pluginaction==='saveSettings'||cmd.pluginaction==='inspectPending'||cmd.pluginaction==='archivePending')settingsReply({error:e.message,requestId:cmd.requestId});else if(['unlockVault','saveVault','findVault'].includes(cmd.pluginaction))vaultReply({error:e.message,lookup:cmd.pluginaction==='findVault',id:cmd.id,requestId:cmd.requestId});else{jobs.delete(client);reply({error:e.message});}}
  };
  obj.onWebUIStartupEnd=function(){
   if(window.ResticPlugin)return;
-  var uiVersion='0.7.8';
+  var uiVersion='0.7.9';
   var style=document.createElement('style');style.id='restic-ui-style';style.textContent=`
    .restic-primary,#restic-overlay .restic-primary{background:#1769f5;color:#fff;border:1px solid #1769f5;border-radius:3px;padding:7px 12px;cursor:pointer;font:inherit}
    .restic-primary:hover,#restic-overlay .restic-primary:hover{background:#0758d8}
@@ -105,7 +138,8 @@ module.exports=function(parent){
     ['keydown','keypress','keyup'].forEach(function(type){overlay.addEventListener(type,function(event){event.stopPropagation();});});
     overlay.innerHTML=`<form id="restic-form">
       <div class="restic-header"><div><h2 id="restic-title">Настроить резервное копирование</h2><p id="restic-node"></p></div><span id="restic-version"></span></div>
-      <div class="restic-controls"><button type="button" id="restic-check">Проверить установку и планировщик</button><button type="button" id="restic-manage">Управление заданиями</button><button type="button" id="restic-log">Журнал</button><button type="button" id="restic-mail-toggle" aria-expanded="false" aria-controls="restic-mail-panel">Настроить почту</button><p id="restic-check-result" role="status">Статус не проверен.</p></div>
+      <div class="restic-controls"><button type="button" id="restic-check">Проверить установку и планировщик</button><button type="button" id="restic-manage">Управление заданиями</button><button type="button" id="restic-log">Журнал</button><button type="button" id="restic-mail-toggle" aria-expanded="false" aria-controls="restic-mail-panel">Настроить почту</button><button type="button" id="restic-install-agent" class="restic-primary">Установить активный агент</button><button type="button" id="restic-agent-cfg-toggle">Сервер агента</button><p id="restic-check-result" role="status">Статус не проверен.</p></div>
+      <section id="restic-agent-panel" hidden style="padding:10px 22px;background:#f8fafc;border-bottom:1px solid #e5eaf0"><div class="restic-row"><label>Адрес панели управления<input name="controlUrl" type="url" value="https://restic.sv549.ru" placeholder="https://restic.sv549.ru"></label><label>Ключ интеграции (ENROLL_API_KEY)<input name="controlEnrollKey" type="password" autocomplete="off" placeholder="Вставьте ключ с сервера"></label></div><p class="restic-note">Настройки сохраняются для вашей учётной записи MeshCentral. Кнопка «Установить активный агент» сама определит User на аптеке и тихо установит службу агента, не затрагивая config.json.</p></section>
       <div id="restic-tasks-panel" hidden><select id="restic-tasks" aria-label="Задание резервного копирования"></select> <button type="button" id="restic-tasks-refresh">Обновить список</button> <button type="button" id="restic-tasks-start">Запустить бекап сейчас</button> <button type="button" id="restic-backup-log-open">Журнал бекапа</button> <button type="button" id="restic-tasks-disable">Отключить</button> <button type="button" id="restic-tasks-delete">Удалить задание</button><p id="restic-tasks-status" role="status">Задания не загружены.</p></div>
       <section id="restic-mail-panel" hidden><h3>Почтовые отчёты</h3><div class="restic-mail-grid">
           <label>Отправлять результаты<select name="mailEnabled"><option value="false">Выключено</option><option value="true">Включено</option></select></label>
@@ -140,6 +174,8 @@ module.exports=function(parent){
     var form=document.getElementById('restic-form');form._resticDirty={};form._settingsLoaded=false;form.addEventListener('input',function(e){if(e.target.name&&!['vaultMaster','user','password'].includes(e.target.name)){form._resticDirty[e.target.name]=true;self.queueSave(form);}});
     document.getElementById('restic-log').onclick=function(){var section=document.getElementById('restic-log-panel');section.hidden=!section.hidden;if(!section.hidden)self.readInstallLog(n._id);};
     document.getElementById('restic-mail-toggle').onclick=function(){var panel=document.getElementById('restic-mail-panel');panel.hidden=!panel.hidden;this.setAttribute('aria-expanded',String(!panel.hidden));};
+    document.getElementById('restic-agent-cfg-toggle').onclick=function(){var panel=document.getElementById('restic-agent-panel');panel.hidden=!panel.hidden;};
+    document.getElementById('restic-install-agent').onclick=function(){self.installActiveAgent(n._id,n.name||'',form);};
     document.getElementById('restic-manage').onclick=function(){var panel=document.getElementById('restic-tasks-panel');panel.hidden=!panel.hidden;if(!panel.hidden)self.manageTasks(n._id,'list');};
     document.getElementById('restic-tasks-refresh').onclick=function(){self.manageTasks(n._id,'list');};
     document.getElementById('restic-tasks-start').onclick=function(){self.taskAction(n._id,'start');};
@@ -159,7 +195,7 @@ module.exports=function(parent){
     document.getElementById('restic-close').onclick=function(){if(self.busy||self._tasksBusy||self._backupLogBusy){alert('Дождитесь завершения операции.');return;}if(!form._settingsLoaded&&Object.keys(form._resticDirty).length){self.status('Не удалось загрузить настройки: сохранение изменений невозможно.');return;}self.flushSave(form);overlay.remove();};
     form.onsubmit=function(e){e.preventDefault();if(self.busy)return;var f=e.target;var node=n._id;if(!f._settingsLoaded){self.status('Дождитесь загрузки настроек перед установкой.');return;}if(!f.elements.password.value){f._installAfterLookup=true;self.lookupVault(f,f.elements.user.value);return;}if(!confirm('Сохранить пароль в Vaultwarden и установить бекап на выбранном компьютере?'))return;self.flushSave(f);self.busy=true;self.node=node;self.parts=[];self.status('Сохранение пароля точки в Vaultwarden…');self.timer=setTimeout(function(){self.fail('Сервер не ответил вовремя. Проверьте Vets_Backup перед повтором.');},120000);var config=self.readSettings(f);delete config.VaultClientId;delete config.VaultClientSecret;config.User=f.elements.user.value;config.Password=f.elements.password.value;config.StorageType='S3';self.pendingConfig=config;self.send('saveVault',{id:config.User,password:config.Password});};
    },
-   settingNames:{S3Endpoint:'endpoint',S3Region:'region',S3Bucket:'bucket',S3Prefix:'prefix',S3AccessKeyId:'access',S3SecretAccessKey:'secret',SourcePath:'source',UploadLimitKbps:'limit',MinFreeHddGb:'free',RetentionFullCount:'full',RetentionIncrementalCount:'incremental',VaultClientId:'vaultClientId',VaultClientSecret:'vaultClientSecret',MailEnabled:'mailEnabled',MailServer:'mailServer',MailPort:'mailPort',MailUseSsl:'mailUseSsl',MailUsername:'mailUsername',MailPassword:'mailPassword',MailFrom:'mailFrom',MailTo:'mailTo'},
+   settingNames:{S3Endpoint:'endpoint',S3Region:'region',S3Bucket:'bucket',S3Prefix:'prefix',S3AccessKeyId:'access',S3SecretAccessKey:'secret',SourcePath:'source',UploadLimitKbps:'limit',MinFreeHddGb:'free',RetentionFullCount:'full',RetentionIncrementalCount:'incremental',VaultClientId:'vaultClientId',VaultClientSecret:'vaultClientSecret',MailEnabled:'mailEnabled',MailServer:'mailServer',MailPort:'mailPort',MailUseSsl:'mailUseSsl',MailUsername:'mailUsername',MailPassword:'mailPassword',MailFrom:'mailFrom',MailTo:'mailTo',ControlUrl:'controlUrl',ControlEnrollKey:'controlEnrollKey'},
    queueSave:function(form){var self=this;clearTimeout(form._saveTimer);form._saveTimer=setTimeout(function(){self.flushSave(form);},1000);},
    flushSave:function(form){if(!form._saveTimer)return;clearTimeout(form._saveTimer);form._saveTimer=null;if(!form._settingsLoaded){form._saveWaiting=true;return;}this.send('saveSettings',{settings:this.readSettings(form),automatic:true});},
    lookupVault:function(form,id){clearTimeout(form._lookupTimer);if(this._vaultLookup&&this._vaultLookup.form===form&&this._vaultLookup.id===id)return;var requestId=Array.from(crypto.getRandomValues(new Uint8Array(12)),function(x){return x.toString(16).padStart(2,'0');}).join('');this._vaultLookup={form:form,id:id,requestId:requestId,oldPassword:form.elements.password.value};this.status('Поиск пароля точки в Vaultwarden…');this.send('findVault',{id:id,requestId:requestId});},
@@ -299,10 +335,64 @@ $json=ConvertTo-Json -InputObject $result -Depth 5 -Compress;[IO.File]::WriteAll
    markInstalled:function(nodeid){
     var self=this,node=typeof getNodeFromId==='function'?getNodeFromId(nodeid):null;if(!node||node._id!==nodeid){self.status('Установка завершена, но описание не обновлено: устройство не найдено.');return;}var desc=typeof node.desc==='string'?node.desc:'';if(/(^|[\s,;|])restic(?=$|[\s,;|])/i.test(desc)){self.status('Установка завершена. Отметка Restic уже есть в описании.');return;}var next=desc?desc+'; Restic':'Restic';if(next.length>64){self.status('Установка завершена, но отметка не добавлена: описание слишком длинное.');return;}try{meshserver.send({action:'changedevice',nodeid:nodeid,desc:next});}catch(e){self.status('Установка завершена, но не удалось отправить отметку в описание.');return;}self.status('Установка завершена. Добавление отметки Restic в описание…');var tries=0,timer=setInterval(function(){var current=getNodeFromId(nodeid);if(current&&current.desc===next){clearInterval(timer);self.status('Установка завершена. Отметка Restic добавлена в описание.');}else if(++tries>=15){clearInterval(timer);self.status('Установка завершена, но добавление отметки Restic не подтверждено.');}},1000);
    },
+   installActiveAgent:function(node,nodeName,form){
+    var self=this;if(self.busy){alert('Дождитесь завершения текущей операции.');return;}
+    var controlUrl=(form.elements.controlUrl&&form.elements.controlUrl.value.trim())||'https://restic.sv549.ru';
+    var enrollKey=form.elements.controlEnrollKey&&form.elements.controlEnrollKey.value.trim();
+    if(!enrollKey){var panel=document.getElementById('restic-agent-panel');if(panel)panel.hidden=false;self.status('Укажите ключ интеграции (ENROLL_API_KEY) в разделе «Сервер агента».');return;}
+    self.flushSave(form);
+    self.busy=true;self.node=node;self.parts=[];self._agentInstallMode=true;
+    self.status('Поиск установленного User в C:\\restic на компьютере…');
+    var dir='C:/Windows/System32/config/systemprofile/AppData/Local/Temp',id=Array.from(crypto.getRandomValues(new Uint8Array(16)),function(x){return x.toString(16).padStart(2,'0');}).join(''),prefix='restic-uid-'+id,marker=(dir+'/'+prefix).replace(/\//g,'\\');
+    var script="$ErrorActionPreference='Stop';$m='"+marker+"';try{$dirs=@();if(Test-Path 'C:\\restic'){if(Test-Path 'C:\\restic\\config.json'){$dirs+=Get-Item 'C:\\restic'};$dirs+=Get-ChildItem 'C:\\restic' -Directory};$users=@();foreach($d in $dirs){$c=Join-Path $d.FullName 'config.json';if(Test-Path -LiteralPath $c){$v=Get-Content -LiteralPath $c -Raw -Encoding UTF8 | ConvertFrom-Json;if($v.User -match '^[A-Za-z0-9][A-Za-z0-9._-]*$'){$users+=$v.User}}};if($users.Count -eq 0){throw 'not_installed'};[IO.File]::WriteAllText($m+'.ok',$users[0],[Text.Encoding]::UTF8)}catch{[IO.File]::WriteAllText($m+'.err',$_.Exception.Message,[Text.Encoding]::UTF8)}";
+    var encoded=btoa(unescape(encodeURIComponent(script)).split('').map(function(c){return c+'\0';}).join(''));
+    var redirect,ended=false,interval,timer,start=Date.now();
+    function failDiscover(msg){if(ended)return;ended=true;clearInterval(interval);clearTimeout(timer);try{redirect.Stop();}catch(e){}self.busy=false;self._agentInstallMode=false;self.status(msg);}
+    function query(){if(Date.now()-start>60000){failDiscover('Таймаут поиска User на компьютере.');return;}try{redirect.sendText(JSON.stringify({action:'ls',reqid:91,path:dir}));}catch(e){failDiscover('Файловое соединение прервано.');}}
+    var downloadId=Math.floor(Math.random()*1000000000),dlParts=[],dlSize=0,dlStarted=false,dlName='';
+    var protocol=self.fileProtocol(function(raw){
+     var m=raw;try{if(typeof m==='string')m=JSON.parse(m);}catch(e){return;}
+     if(!m)return;
+     if(Number(m.reqid)===91&&Array.isArray(m.dir)&&!dlStarted){
+      var hit=m.dir.find(function(x){return x.n===prefix+'.ok'||x.n===prefix+'.err';});
+      if(!hit)return;
+      dlStarted=true;dlName=hit.n;
+      redirect.sendText(JSON.stringify({action:'download',sub:'start',id:downloadId,path:dir+'/'+dlName}));
+     }else if(m.action==='download'&&String(m.id)===String(downloadId)){
+      if(m.sub==='start')redirect.sendText(JSON.stringify({action:'download',sub:'startack',id:downloadId}));
+      else if(m.sub==='cancel')failDiscover('Не удалось прочитать результат с компьютера.');
+     }
+    },function(data){
+     if(ended||!dlStarted)return;
+     var bytes;if(typeof data==='string'){bytes=new Uint8Array(data.length);for(var i=0;i<data.length;i++)bytes[i]=data.charCodeAt(i)&255;}else if(data instanceof ArrayBuffer)bytes=new Uint8Array(data);else if(ArrayBuffer.isView(data))bytes=new Uint8Array(data.buffer,data.byteOffset,data.byteLength);else return;
+     if(bytes.length<4){failDiscover('Ошибка чтения ответа.');return;}
+     dlSize+=bytes.length-4;dlParts.push(bytes.slice(4));
+     if(!(bytes[3]&1)){redirect.sendText(JSON.stringify({action:'download',sub:'ack',id:downloadId}));return;}
+     ended=true;clearInterval(interval);clearTimeout(timer);
+     try{redirect.sendText(JSON.stringify({action:'rm',reqid:92,path:dir,delfiles:[dlName],rec:false}));}catch(e){}
+     try{redirect.Stop();}catch(e){}
+     var content=new Uint8Array(dlSize),off=0;dlParts.forEach(function(p){content.set(p,off);off+=p.length;});
+     var txt=new TextDecoder('utf-8').decode(content).replace(/^\uFEFF/,'').trim();
+     if(dlName.endsWith('.err')){
+      self.busy=false;self._agentInstallMode=false;
+      self.status(txt==='not_installed'?'На компьютере не найден C:\\restic\\<User>\\config.json. Сначала установите бэкап.':'Ошибка: '+txt);
+      return;
+     }
+     self.status('Найден User: '+txt+'. Загрузка установщика агента с сервера…');
+     self.timer=setTimeout(function(){self.fail('Таймаут загрузки установщика агента.');},60000);
+     self.send('fetchAgentInstaller',{id:txt,controlUrl:controlUrl,enrollKey:enrollKey});
+    });
+    redirect=CreateAgentRedirect(meshserver,protocol,serverPublicNamePort,authCookie,authRelayCookie,domainUrl);
+    redirect.onStateChanged=function(x,state){if(state===3){clearTimeout(timer);meshserver.send({action:'runcommands',nodeids:[node],type:1,runAsUser:0,cmds:'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand '+encoded});query();interval=setInterval(query,2000);}else if(state===0&&!ended)failDiscover('Файловое соединение прервано.');};
+    timer=setTimeout(function(){failDiscover('Не удалось подключить файловый канал.');},30000);
+    try{redirect.Start(node);}catch(e){failDiscover('Ошибка: '+e.message);}
+   },
    run:function(dir,name,id){
-    var self=this;self.status('Пакет передан. Запуск установки…');
+    var self=this, isAgent=Boolean(self._agentInstallMode); self._agentInstallMode=false;
+    self.status(isAgent?'Установщик агента передан. Тихая установка службы…':'Пакет передан. Запуск установки…');
     var exe=(dir+'/'+name).replace(/\//g,'\\'), marker=(dir+'/restic-'+id).replace(/\//g,'\\');
-    var script="$p='"+exe+"';$m='"+marker+"';$l=Join-Path (Split-Path $p) 'ResticMesh-install.log';$o=$m+'.out';$e=$m+'.err';$c=1;$t='Installation started: '+(Get-Date).ToString('s')+[Environment]::NewLine;try{[IO.File]::WriteAllText($l,$t,[Text.Encoding]::UTF8);$proc=Start-Process -FilePath $p -ArgumentList 'initialize' -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e;$c=$proc.ExitCode;$t+='Exit code: '+$c+[Environment]::NewLine;foreach($f in @($o,$e)){if(Test-Path -LiteralPath $f){$t+=[IO.File]::ReadAllText($f,[Text.Encoding]::Default)+[Environment]::NewLine}}}catch{$t+='Error: '+($_ | Out-String)}finally{[IO.File]::WriteAllText($l,$t,[Text.Encoding]::UTF8);Remove-Item -LiteralPath $p,$o,$e -Force -ErrorAction SilentlyContinue};if($c -eq 0){New-Item -ItemType File -Force -Path ($m+'.ok') | Out-Null}else{New-Item -ItemType File -Force -Path ($m+'.failed') | Out-Null}";
+    var args=isAgent?"":" -ArgumentList 'initialize'";
+    var script="$p='"+exe+"';$m='"+marker+"';$l=Join-Path (Split-Path $p) 'ResticMesh-install.log';$o=$m+'.out';$e=$m+'.err';$c=1;$t='Installation started: '+(Get-Date).ToString('s')+[Environment]::NewLine;try{[IO.File]::WriteAllText($l,$t,[Text.Encoding]::UTF8);$proc=Start-Process -FilePath $p"+args+" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError $e;$c=$proc.ExitCode;$t+='Exit code: '+$c+[Environment]::NewLine;foreach($f in @($o,$e)){if(Test-Path -LiteralPath $f){$t+=[IO.File]::ReadAllText($f,[Text.Encoding]::Default)+[Environment]::NewLine}}}catch{$t+='Error: '+($_ | Out-String)}finally{[IO.File]::WriteAllText($l,$t,[Text.Encoding]::UTF8);Remove-Item -LiteralPath $p,$o,$e -Force -ErrorAction SilentlyContinue};if($c -eq 0){New-Item -ItemType File -Force -Path ($m+'.ok') | Out-Null}else{New-Item -ItemType File -Force -Path ($m+'.failed') | Out-Null}";
     var encoded=btoa(unescape(encodeURIComponent(script)).split('').map(function(c){return c+'\0';}).join(''));
     try{meshserver.send({action:'runcommands',nodeids:[self.node],type:1,runAsUser:0,cmds:'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand '+encoded});}catch(e){self.fail(e.message);return;}
     var redirect,ended=false,start=Date.now(),interval,timer;

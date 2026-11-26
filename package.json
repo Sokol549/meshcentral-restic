@@ -1,6 +1,6 @@
 {
   "name": "meshcentral-restic",
-  "version": "0.7.8",
+  "version": "0.7.9",
   "private": true,
   "description": "Restic backup setup plugin for MeshCentral",
   "main": "restic.js",
