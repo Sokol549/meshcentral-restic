@@ -102,7 +102,7 @@ module.exports=function(parent){
  };
  obj.onWebUIStartupEnd=function(){
   if(window.ResticPlugin)return;
-  var uiVersion='0.7.9';
+  var uiVersion='0.7.10';
   var style=document.createElement('style');style.id='restic-ui-style';style.textContent=`
    .restic-primary,#restic-overlay .restic-primary{background:#1769f5;color:#fff;border:1px solid #1769f5;border-radius:3px;padding:7px 12px;cursor:pointer;font:inherit}
    .restic-primary:hover,#restic-overlay .restic-primary:hover{background:#0758d8}
@@ -218,14 +218,31 @@ module.exports=function(parent){
     var panel=document.createElement('section');panel.style.cssText='padding:12px 22px;max-height:40vh;overflow:auto;border-bottom:1px solid #dfe5ed';
     var intro=document.createElement('p');intro.textContent='Проверьте идентификаторы и результаты поиска. Если путь отличается от стандартного, выберите его вручную.';panel.appendChild(intro);
     var scan=document.createElement('button');scan.type='button';scan.textContent='Найти базы на выбранных';panel.appendChild(scan);
+    var bulkAgentBtn=document.createElement('button');bulkAgentBtn.type='button';bulkAgentBtn.textContent='Установить активный агент на выбранных';bulkAgentBtn.style.marginLeft='8px';panel.appendChild(bulkAgentBtn);
+    var bulkAgentCfgBtn=document.createElement('button');bulkAgentCfgBtn.type='button';bulkAgentCfgBtn.textContent='Сервер агента';bulkAgentCfgBtn.style.marginLeft='8px';panel.appendChild(bulkAgentCfgBtn);
+    bulkAgentCfgBtn.onclick=function(){var ap=document.getElementById('restic-agent-panel');if(ap)ap.hidden=!ap.hidden;};
     entries.forEach(function(item){var row=document.createElement('div');row.style.cssText='display:grid;grid-template-columns:auto 1.1fr 1fr 1.3fr;gap:8px;align-items:center;border-top:1px solid #dfe5ed;padding:8px 0';var name=document.createElement('span');name.textContent=item.node.name||item.node._id;var include=document.createElement('input');include.type='checkbox';include.checked=true;include.style.width='auto';include.setAttribute('aria-label','Включить компьютер: '+name.textContent);var point=document.createElement('input');point.value=item.id;point.setAttribute('aria-label','Идентификатор точки: '+name.textContent);var path=document.createElement('select');path.setAttribute('aria-label','Путь к базе: '+name.textContent);var note=document.createElement('span');note.style.cssText='grid-column:1/-1;color:#526274';note.textContent='Ожидает поиска';row.appendChild(include);row.appendChild(name);row.appendChild(point);row.appendChild(path);row.appendChild(note);panel.appendChild(row);item.include=include;item.point=point;item.path=path;item.note=note;});
     form.insertBefore(panel,form.querySelector('.restic-footer'));var scanning=false;
     document.getElementById('restic-close').onclick=function(){if(self.busy||self.bulk||scanning){self.status('Дождитесь завершения операции.');return;}self.flushSave(form);document.getElementById('restic-overlay').remove();};
     scan.onclick=function(){if(scanning||self.busy||self.bulk)return;scanning=true;scan.disabled=true;var i=0;function next(){if(i>=entries.length){scanning=false;scan.disabled=false;self.status('Поиск завершён. Проверьте пути перед установкой.');return;}var e=entries[i++];e.scanned=false;e.path.replaceChildren();if(!(e.node.conn&1)){e.note.textContent='Агент не подключён';next();return;}e.note.textContent='Поиск базы…';self.findSource(e.node._id,function(result,message){if(!result||result.error){e.note.textContent=message+' Проверьте компьютер и повторите поиск.';next();return;}var paths=result.paths.filter(function(p){return typeof p==='string'&&/^C:\\/i.test(p)&&/\\1Cv8\.1CD$/i.test(p);});if(!paths.length){e.note.textContent='База не найдена.';next();return;}var choose=document.createElement('option');choose.value='';choose.textContent='Выберите путь';e.path.appendChild(choose);paths.forEach(function(p){var o=document.createElement('option');o.value=p;o.textContent=p;e.path.appendChild(o);});e.scanned=true;var def='C:\\База Розница\\1Cv8.1CD';if(!result.skipped&&!result.incomplete&&paths.length===1&&paths[0].toLowerCase()===def.toLowerCase())e.path.value=paths[0];e.note.textContent=e.path.value?'Стандартный путь найден.':'Выберите найденную базу.';if(result.skipped||result.incomplete)e.note.textContent += " " + message;next();});}next();};
+    bulkAgentBtn.onclick=function(){
+     if(scanning||self.busy||self.bulk)return;
+     var controlUrl=(form.elements.controlUrl&&form.elements.controlUrl.value.trim())||'https://restic.sv549.ru';
+     var enrollKey=form.elements.controlEnrollKey&&form.elements.controlEnrollKey.value.trim();
+     if(!enrollKey){var ap=document.getElementById('restic-agent-panel');if(ap)ap.hidden=false;self.status('Укажите ключ интеграции (ENROLL_API_KEY) в разделе «Сервер агента».');return;}
+     var chosen=entries.filter(function(e){return e.include.checked;});
+     if(!chosen.length){self.status('Выберите хотя бы один компьютер.');return;}
+     if(!confirm('Установить активный агент на '+chosen.length+' выбранных компьютерах? Существующие конфиги бэкапа не изменятся.'))return;
+     self.flushSave(form);
+     self.bulk={entries:chosen,allEntries:entries,index:0,mode:'agent',controlUrl:controlUrl,enrollKey:enrollKey,scan:scan,bulkAgentBtn:bulkAgentBtn};
+     scan.disabled=true;bulkAgentBtn.disabled=true;
+     entries.forEach(function(e){e.include.disabled=true;e.point.disabled=true;e.path.disabled=true;});
+     self.bulkNext();
+    };
     form.onsubmit=function(ev){ev.preventDefault();if(scanning||self.busy||self.bulk)return;if(self.bulkBlocked){self.status('Результат предыдущей операции неизвестен. Проверьте точку и обновите страницу.');return;}if(!form._settingsLoaded){self.status('Дождитесь загрузки настроек.');return;}var chosen=entries.filter(function(e){return e.include.checked;});if(!chosen.length){self.status('Выберите хотя бы один компьютер.');return;}var seen=new Set();for(var i=0;i<chosen.length;i++){var e=chosen[i],id=e.point.value.trim();if(!/^[a-z0-9][a-z0-9._-]{0,66}$/.test(id)||/\.$/.test(id)||/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(id)||seen.has(id)){self.status('Проверьте идентификаторы: они должны быть корректными и уникальными.');return;}seen.add(id);if(!e.scanned||!e.path.value){self.status('Для каждого выбранного компьютера найдите и выберите базу.');return;}}
-     if(!form.reportValidity())return;if(!confirm('Установить бекап на '+chosen.length+' выбранных компьютерах?'))return;self.flushSave(form);var config=self.readSettings(form);delete config.VaultClientId;delete config.VaultClientSecret;self.bulk={entries:chosen,allEntries:entries,index:0,config:config,scan:scan};scan.disabled=true;entries.forEach(function(e){e.include.disabled=true;e.point.disabled=true;e.path.disabled=true;});self.bulkNext();};
+     if(!form.reportValidity())return;if(!confirm('Установить бекап на '+chosen.length+' выбранных компьютерах?'))return;self.flushSave(form);var config=self.readSettings(form);delete config.VaultClientId;delete config.VaultClientSecret;self.bulk={entries:chosen,allEntries:entries,index:0,config:config,scan:scan,bulkAgentBtn:bulkAgentBtn};scan.disabled=true;bulkAgentBtn.disabled=true;entries.forEach(function(e){e.include.disabled=true;e.point.disabled=true;e.path.disabled=true;});self.bulkNext();};
    },
-   bulkNext:function(){var b=this.bulk;if(!b)return;if(b.index>=b.entries.length||b.stop){this.bulk=null;this.busy=false;b.scan.disabled=false;b.allEntries.forEach(function(e){e.include.disabled=false;e.point.disabled=false;e.path.disabled=false;});this.status(b.stop?'Обработка остановлена: результат неизвестен. Проверьте точку и обновите страницу.':'Массовая установка завершена. Проверьте результат каждой точки.');return;}var self=this,item=b.entries[b.index];if(!((getNodeFromId(item.node._id)||{}).conn&1)){this.bulkDone('Агент отключён; установка не запускалась.');return;}self.busy=true;self.node=item.node._id;item.note.textContent='Поиск пароля в Vaultwarden…';var id=item.point.value.trim(),requestId=Array.from(crypto.getRandomValues(new Uint8Array(12)),function(x){return x.toString(16).padStart(2,'0');}).join('');self._bulkLookup={id:id,requestId:requestId};self.timer=setTimeout(function(){self._bulkLookup=null;self.bulk.stop=true;self.bulkBlocked=true;self.fail('Vaultwarden не ответил; проверьте запись перед повтором.');},120000);self.send('findVault',{id:id,requestId:requestId});},
+   bulkNext:function(){var b=this.bulk;if(!b)return;if(b.index>=b.entries.length||b.stop){this.bulk=null;this.busy=false;b.scan.disabled=false;if(b.bulkAgentBtn)b.bulkAgentBtn.disabled=false;b.allEntries.forEach(function(e){e.include.disabled=false;e.point.disabled=false;e.path.disabled=false;});this.status(b.stop?'Обработка остановлена: результат неизвестен. Проверьте точку и обновите страницу.':'Массовая операция завершена. Проверьте результат каждой точки.');return;}var self=this,item=b.entries[b.index];if(!((getNodeFromId(item.node._id)||{}).conn&1)){this.bulkDone('Агент MeshCentral отключён; пропущено.');return;}self.busy=true;self.node=item.node._id;if(b.mode==='agent'){item.note.textContent='Поиск User в C:\\restic…';self.discoverInstalledUser(item.node._id,function(user,errMsg){if(errMsg){self.bulkDone(errMsg);return;}item.note.textContent='Найден User: '+user+'. Установка агента…';self._agentInstallMode=true;self.parts=[];self.timer=setTimeout(function(){self.fail('Таймаут загрузки установщика агента.');},60000);self.send('fetchAgentInstaller',{id:user,controlUrl:b.controlUrl,enrollKey:b.enrollKey});});return;}item.note.textContent='Поиск пароля в Vaultwarden…';var id=item.point.value.trim(),requestId=Array.from(crypto.getRandomValues(new Uint8Array(12)),function(x){return x.toString(16).padStart(2,'0');}).join('');self._bulkLookup={id:id,requestId:requestId};self.timer=setTimeout(function(){self._bulkLookup=null;self.bulk.stop=true;self.bulkBlocked=true;self.fail('Vaultwarden не ответил; проверьте запись перед повтором.');},120000);self.send('findVault',{id:id,requestId:requestId});},
    bulkLookupResult:function(m){var q=this._bulkLookup,b=this.bulk;if(!q||!b||m.id!==q.id||m.requestId!==q.requestId)return;clearTimeout(this.timer);this._bulkLookup=null;if(m.error){this.fail('Vaultwarden: '+m.error);return;}if(m.found!==true&&m.found!==false){this.fail('Некорректный ответ Vaultwarden.');return;}var password=m.password;if(m.found===true&&(typeof password!=='string'||!password)){this.fail('Пустой пароль в Vaultwarden.');return;}if(m.found===false){var bytes=new Uint8Array(32);crypto.getRandomValues(bytes);var raw='';for(var i=0;i<bytes.length;i++)raw+=String.fromCharCode(bytes[i]);password=btoa(raw).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');}var item=b.entries[b.index];var config=Object.assign({},b.config,{User:q.id,Password:password,SourcePath:item.path.value,StorageType:'S3'});this.pendingConfig=config;this.parts=[];item.note.textContent='Сохранение пароля в Vaultwarden…';var self=this;this.timer=setTimeout(function(){if(self.bulk){self.bulk.stop=true;self.bulkBlocked=true;}self.fail('Сохранение пароля не подтверждено. Проверьте Vaultwarden перед повтором.');},120000);this.send('saveVault',{id:q.id,password:password});},
    bulkDone:function(message){var b=this.bulk;if(!b)return;clearTimeout(this.timer);this._bulkLookup=null;this.pendingConfig=null;b.entries[b.index].note.textContent=message;b.index++;this.busy=false;var self=this;setTimeout(function(){self.bulkNext();},0);},
    taskAction:function(node,action){var select=document.getElementById('restic-tasks');if(!select||!select.value){this.taskStatus('Выберите задание.');return;}var point=select.value;if(action==='start'){this.manageTasks(node,action,point);return;}var verb=action==='delete'?'удалить':'отключить',device=document.getElementById('restic-node');if(!confirm((device?device.textContent:'Компьютер: '+node)+'\nЗадание: ResticBackup_'+point+'\n\nВы уверены, что хотите '+verb+' это задание? Файлы и резервные копии сохранятся.'))return;this.manageTasks(node,action,point);},
@@ -335,20 +352,14 @@ $json=ConvertTo-Json -InputObject $result -Depth 5 -Compress;[IO.File]::WriteAll
    markInstalled:function(nodeid){
     var self=this,node=typeof getNodeFromId==='function'?getNodeFromId(nodeid):null;if(!node||node._id!==nodeid){self.status('Установка завершена, но описание не обновлено: устройство не найдено.');return;}var desc=typeof node.desc==='string'?node.desc:'';if(/(^|[\s,;|])restic(?=$|[\s,;|])/i.test(desc)){self.status('Установка завершена. Отметка Restic уже есть в описании.');return;}var next=desc?desc+'; Restic':'Restic';if(next.length>64){self.status('Установка завершена, но отметка не добавлена: описание слишком длинное.');return;}try{meshserver.send({action:'changedevice',nodeid:nodeid,desc:next});}catch(e){self.status('Установка завершена, но не удалось отправить отметку в описание.');return;}self.status('Установка завершена. Добавление отметки Restic в описание…');var tries=0,timer=setInterval(function(){var current=getNodeFromId(nodeid);if(current&&current.desc===next){clearInterval(timer);self.status('Установка завершена. Отметка Restic добавлена в описание.');}else if(++tries>=15){clearInterval(timer);self.status('Установка завершена, но добавление отметки Restic не подтверждено.');}},1000);
    },
-   installActiveAgent:function(node,nodeName,form){
-    var self=this;if(self.busy){alert('Дождитесь завершения текущей операции.');return;}
-    var controlUrl=(form.elements.controlUrl&&form.elements.controlUrl.value.trim())||'https://restic.sv549.ru';
-    var enrollKey=form.elements.controlEnrollKey&&form.elements.controlEnrollKey.value.trim();
-    if(!enrollKey){var panel=document.getElementById('restic-agent-panel');if(panel)panel.hidden=false;self.status('Укажите ключ интеграции (ENROLL_API_KEY) в разделе «Сервер агента».');return;}
-    self.flushSave(form);
-    self.busy=true;self.node=node;self.parts=[];self._agentInstallMode=true;
-    self.status('Поиск установленного User в C:\\restic на компьютере…');
+   discoverInstalledUser:function(node,cb){
+    var self=this;
     var dir='C:/Windows/System32/config/systemprofile/AppData/Local/Temp',id=Array.from(crypto.getRandomValues(new Uint8Array(16)),function(x){return x.toString(16).padStart(2,'0');}).join(''),prefix='restic-uid-'+id,marker=(dir+'/'+prefix).replace(/\//g,'\\');
     var script="$ErrorActionPreference='Stop';$m='"+marker+"';try{$dirs=@();if(Test-Path 'C:\\restic'){if(Test-Path 'C:\\restic\\config.json'){$dirs+=Get-Item 'C:\\restic'};$dirs+=Get-ChildItem 'C:\\restic' -Directory};$users=@();foreach($d in $dirs){$c=Join-Path $d.FullName 'config.json';if(Test-Path -LiteralPath $c){$v=Get-Content -LiteralPath $c -Raw -Encoding UTF8 | ConvertFrom-Json;if($v.User -match '^[A-Za-z0-9][A-Za-z0-9._-]*$'){$users+=$v.User}}};if($users.Count -eq 0){throw 'not_installed'};[IO.File]::WriteAllText($m+'.ok',$users[0],[Text.Encoding]::UTF8)}catch{[IO.File]::WriteAllText($m+'.err',$_.Exception.Message,[Text.Encoding]::UTF8)}";
     var encoded=btoa(unescape(encodeURIComponent(script)).split('').map(function(c){return c+'\0';}).join(''));
     var redirect,ended=false,interval,timer,start=Date.now();
-    function failDiscover(msg){if(ended)return;ended=true;clearInterval(interval);clearTimeout(timer);try{redirect.Stop();}catch(e){}self.busy=false;self._agentInstallMode=false;self.status(msg);}
-    function query(){if(Date.now()-start>60000){failDiscover('Таймаут поиска User на компьютере.');return;}try{redirect.sendText(JSON.stringify({action:'ls',reqid:91,path:dir}));}catch(e){failDiscover('Файловое соединение прервано.');}}
+    function done(user,errMsg){if(ended)return;ended=true;clearInterval(interval);clearTimeout(timer);try{redirect.Stop();}catch(e){}cb(user,errMsg);}
+    function query(){if(Date.now()-start>60000){done(null,'Таймаут поиска User на компьютере.');return;}try{redirect.sendText(JSON.stringify({action:'ls',reqid:91,path:dir}));}catch(e){done(null,'Файловое соединение прервано.');}}
     var downloadId=Math.floor(Math.random()*1000000000),dlParts=[],dlSize=0,dlStarted=false,dlName='';
     var protocol=self.fileProtocol(function(raw){
      var m=raw;try{if(typeof m==='string')m=JSON.parse(m);}catch(e){return;}
@@ -360,12 +371,12 @@ $json=ConvertTo-Json -InputObject $result -Depth 5 -Compress;[IO.File]::WriteAll
       redirect.sendText(JSON.stringify({action:'download',sub:'start',id:downloadId,path:dir+'/'+dlName}));
      }else if(m.action==='download'&&String(m.id)===String(downloadId)){
       if(m.sub==='start')redirect.sendText(JSON.stringify({action:'download',sub:'startack',id:downloadId}));
-      else if(m.sub==='cancel')failDiscover('Не удалось прочитать результат с компьютера.');
+      else if(m.sub==='cancel')done(null,'Не удалось прочитать результат с компьютера.');
      }
     },function(data){
      if(ended||!dlStarted)return;
      var bytes;if(typeof data==='string'){bytes=new Uint8Array(data.length);for(var i=0;i<data.length;i++)bytes[i]=data.charCodeAt(i)&255;}else if(data instanceof ArrayBuffer)bytes=new Uint8Array(data);else if(ArrayBuffer.isView(data))bytes=new Uint8Array(data.buffer,data.byteOffset,data.byteLength);else return;
-     if(bytes.length<4){failDiscover('Ошибка чтения ответа.');return;}
+     if(bytes.length<4){done(null,'Ошибка чтения ответа.');return;}
      dlSize+=bytes.length-4;dlParts.push(bytes.slice(4));
      if(!(bytes[3]&1)){redirect.sendText(JSON.stringify({action:'download',sub:'ack',id:downloadId}));return;}
      ended=true;clearInterval(interval);clearTimeout(timer);
@@ -374,18 +385,30 @@ $json=ConvertTo-Json -InputObject $result -Depth 5 -Compress;[IO.File]::WriteAll
      var content=new Uint8Array(dlSize),off=0;dlParts.forEach(function(p){content.set(p,off);off+=p.length;});
      var txt=new TextDecoder('utf-8').decode(content).replace(/^\uFEFF/,'').trim();
      if(dlName.endsWith('.err')){
-      self.busy=false;self._agentInstallMode=false;
-      self.status(txt==='not_installed'?'На компьютере не найден C:\\restic\\<User>\\config.json. Сначала установите бэкап.':'Ошибка: '+txt);
+      cb(null,txt==='not_installed'?'На компьютере не найден C:\\restic\\<User>\\config.json.':'Ошибка: '+txt);
       return;
      }
+     cb(txt,null);
+    });
+    redirect=CreateAgentRedirect(meshserver,protocol,serverPublicNamePort,authCookie,authRelayCookie,domainUrl);
+    redirect.onStateChanged=function(x,state){if(state===3){clearTimeout(timer);meshserver.send({action:'runcommands',nodeids:[node],type:1,runAsUser:0,cmds:'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand '+encoded});query();interval=setInterval(query,2000);}else if(state===0&&!ended)done(null,'Файловое соединение прервано.');};
+    timer=setTimeout(function(){done(null,'Не удалось подключить файловый канал.');},30000);
+    try{redirect.Start(node);}catch(e){done(null,'Ошибка: '+e.message);}
+   },
+   installActiveAgent:function(node,nodeName,form){
+    var self=this;if(self.busy){alert('Дождитесь завершения текущей операции.');return;}
+    var controlUrl=(form.elements.controlUrl&&form.elements.controlUrl.value.trim())||'https://restic.sv549.ru';
+    var enrollKey=form.elements.controlEnrollKey&&form.elements.controlEnrollKey.value.trim();
+    if(!enrollKey){var panel=document.getElementById('restic-agent-panel');if(panel)panel.hidden=false;self.status('Укажите ключ интеграции (ENROLL_API_KEY) в разделе «Сервер агента».');return;}
+    self.flushSave(form);
+    self.busy=true;self.node=node;self.parts=[];self._agentInstallMode=true;
+    self.status('Поиск установленного User в C:\\restic на компьютере…');
+    self.discoverInstalledUser(node,function(txt,errMsg){
+     if(errMsg){self.busy=false;self._agentInstallMode=false;self.status(errMsg);return;}
      self.status('Найден User: '+txt+'. Загрузка установщика агента с сервера…');
      self.timer=setTimeout(function(){self.fail('Таймаут загрузки установщика агента.');},60000);
      self.send('fetchAgentInstaller',{id:txt,controlUrl:controlUrl,enrollKey:enrollKey});
     });
-    redirect=CreateAgentRedirect(meshserver,protocol,serverPublicNamePort,authCookie,authRelayCookie,domainUrl);
-    redirect.onStateChanged=function(x,state){if(state===3){clearTimeout(timer);meshserver.send({action:'runcommands',nodeids:[node],type:1,runAsUser:0,cmds:'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand '+encoded});query();interval=setInterval(query,2000);}else if(state===0&&!ended)failDiscover('Файловое соединение прервано.');};
-    timer=setTimeout(function(){failDiscover('Не удалось подключить файловый канал.');},30000);
-    try{redirect.Start(node);}catch(e){failDiscover('Ошибка: '+e.message);}
    },
    run:function(dir,name,id){
     var self=this, isAgent=Boolean(self._agentInstallMode); self._agentInstallMode=false;
